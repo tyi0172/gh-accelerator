@@ -47,9 +47,10 @@ Cloudflare Workers (Serverless) + GitHub REST API v3
 | 项目 | 说明 |
 |------|------|
 | ✅ **Cloudflare 账号** | [注册](https://dash.cloudflare.com/sign-up)，免费 |
+| ✅ **一个域名** | 托管在 Cloudflare 的域名（用于国内访问，下文详述） |
 | ✅ **GitHub 账号（可选）** | 用于 Fork/Star 本项目，非必须 |
 
-> 💡 Cloudflare Workers 免费计划每天 10 万次请求，个人使用完全足够。
+> ⚠️ `workers.dev` 域名在国内无法访问，部署后必须绑定**自定义域名**才能在国内正常使用。下文有详细步骤。
 
 ---
 
@@ -73,11 +74,7 @@ Cloudflare Workers (Serverless) + GitHub REST API v3
 **第 3 步：部署**
 
 1. 点击右上角的 **部署** 按钮
-2. 部署成功后，你会得到一个 `workers.dev` 域名：
-   ```
-   https://github-accelerator.你的子域名.workers.dev
-   ```
-3. 在浏览器中打开该地址，即可看到加速下载界面 🎉
+2. 部署成功后继续下一步绑定自定义域名（`workers.dev` 在国内无法访问）
 
 ### 方式二：Wrangler CLI 部署（推荐开发者）
 
@@ -118,28 +115,46 @@ wrangler deploy
 4. 变量值：粘贴刚才复制的 Token
 5. 点击 **保存并部署**
 
-> 或者直接编辑 `wrangler.toml`（但注意不要提交到 Git）：
-> ```toml
-> [vars]
-> GITHUB_TOKEN = "你的_token_在这里"
-> ```
+### ⚠️ 安全警告
+
+**千万不要** 把 Token 直接填在 `worker.js` 的 `USER_TOKEN` 变量里再提交到 GitHub！
+
+```javascript
+var USER_TOKEN = 'ghp_xxxxxx'; // ❌ 错误！Token 会公开在 GitHub 上
+```
+
+正确做法永远是使用 **Cloudflare 环境变量**（见上方步骤），或者本地开发时使用 `wrangler.toml`（已加入 `.gitignore`）：
+
+```toml
+[vars]
+GITHUB_TOKEN = "你的_token_在这里"
+```
 
 ---
 
-## 🌐 配置自定义域名（可选）
+## 🌐 绑定自定义域名（必须）
 
-如果你有自己的域名，可以绑定到 Worker：
+> ⚠️ 由于 `workers.dev` 域名在国内被屏蔽，**必须绑定自定义域名**才能在国内正常使用。
+
+### 前提条件
+
+你需要一个已托管在 Cloudflare 的域名（如 `example.com`）。如果没有，可以去域名注册商购买一个（如阿里云、腾讯云、Namesilo 等），然后在 Cloudflare 添加站点。
+
+### 绑定步骤
 
 1. 在 Cloudflare Dashboard 进入你的 Worker
-2. **触发器** → **添加自定义域**
-3. 输入你的域名（如 `download.yourdomain.com`）
-4. Cloudflare 会自动添加 DNS 记录
+2. 点击 **触发器** → **添加自定义域**
+3. 输入你的域名（如 `gh-acc.yourdomain.com`）
+4. Cloudflare 会自动添加 DNS 记录并颁发 SSL 证书
+5. 等待几分钟，证书生效后即可通过你的自定义域名访问
+
+> 💡 **提示：** 如果域名还未托管到 Cloudflare，参考 [Cloudflare 官方文档](https://developers.cloudflare.com/dns/zone-setups/full-setup/setup/) 添加站点。
 
 ---
 
 ## ✅ 验证部署
 
-打开浏览器访问你的 Worker 域名，应该能看到一个漂亮的深色主题界面。尝试以下测试：
+打开浏览器访问你绑定的自定义域名，应该能看到一个漂亮的深色主题界面。尝试以下测试：
 
 | 功能 | 测试输入 |
 |------|----------|
@@ -148,6 +163,8 @@ wrangler deploy
 | 仓库 ZIP | `microsoft/vscode` |
 
 如果一切正常，恭喜你 🎉
+
+> 国内用户访问时用的是你的自定义域名，速度会比直接访问 GitHub 快很多。
 
 ---
 
@@ -192,6 +209,11 @@ GitHub Release 的大文件可能被限流，稍后重试即可。也可以配�
 <details>
 <summary><b>如何更新代码？</b></summary>
 Dashboard 方式：直接复制新代码覆盖 → 部署；CLI 方式：修改后重新运行 `wrangler deploy`。
+</details>
+
+<details>
+<summary><b>workers.dev 域名打不开怎么办？</b></summary>
+`workers.dev` 域名在国内被屏蔽，无法直接访问。请绑定一个托管在 Cloudflare 的自定义域名即可解决，具体步骤见上方<a href="#-绑定自定义域名必须">绑定自定义域名</a>一节。
 </details>
 
 <details>
