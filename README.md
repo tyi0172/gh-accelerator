@@ -29,15 +29,16 @@
 
 | 能力 | 说明 |
 |------|------|
-| **Release 下载** | 解析 `releases/latest` / `releases/tag/vX`，列出全部附件与大小 |
-| **Raw 文件** | 解析 `blob/分支/路径`，返回加速后的直链 |
-| **仓库 ZIP** | 输入 `owner/repo`，自动识别默认分支并打包 |
-| **流式转发** | `/proxy` 边下边传，大文件不占内存 |
-| **断点续传** | 透传 `Range`，支持 `206 Partial Content` |
+| **Release 下载** | `releases/latest`、`releases/tag/vX`、`releases/download/...` 直链（直链不消耗 API 配额），列出全部附件与大小 |
+| **Raw 文件** | `blob/分支/路径`、`raw/分支/路径`、`raw.githubusercontent.com/...` 三种链接都能解析 |
+| **仓库 ZIP** | 输入 `owner/repo`（也支持完整仓库链接、`/tree/分支`），自动识别默认分支并打包 |
+| **流式转发** | `/proxy` 边下边传，大文件不占内存、不落盘 |
+| **断点续传** | 透传 `Range` / `If-Range`，支持 `206 Partial Content` |
 | **域名白名单** | 仅放行 GitHub 相关域名，防止被当成任意代理 |
 | **访问密钥** | HMAC 签名 Cookie，一次性验证，全路径拦截 |
-| **无损下载** | 强制 `identity` 编码，剥离压缩头，文件与原始一致 |
-| **中文文件名** | RFC 5987 编码，下载不乱码 |
+| **无损下载** | 强制 `identity` 编码，剥离压缩冲突头，文件与原始一致 |
+| **中文文件名** | 上游 `Content-Disposition` + RFC 5987 编码，下载不乱码 |
+| **界面体验** | 深浅双主题、文件类型图标、附件筛选、一键复制全部链接、移动端适配 |
 
 ---
 
@@ -245,13 +246,17 @@ https://你的域名/proxy?url=https%3A%2F%2F...&key=你的密钥
 
 | 路径 | 方法 | 参数 | 返回 |
 |------|------|------|------|
-| `/` | GET | — | 下载页面 |
-| `/api/release` | GET | `url` Release 链接 | `{ success, repo, tag, assets[] }` |
-| `/api/raw` | GET | `url` blob 链接 | `{ success, filename, url }` |
-| `/api/repo` | GET | `name` = `owner/repo` | `{ success, repo, branch, url }` |
-| `/proxy` | GET / HEAD | `url` 目标地址 | 文件流（支持 `Range`） |
+| `/` | GET / HEAD | — | 下载页面 |
+| `/api/release` | GET | `url` Release 链接或 `owner/repo` | `{ success, repo, tag, html_url, assets[] }` |
+| `/api/raw` | GET | `url` 文件链接 | `{ success, repo, ref, path, filename, url }` |
+| `/api/repo` | GET | `name` = `owner/repo` | `{ success, repo, branch, size, stars, url }` |
+| `/proxy` | GET / HEAD | `url` 目标地址 | 文件流（支持 `Range`，返回 `206`） |
 | `/__auth` | GET / POST | 表单 `pw` | 验证页 / 302 带 Cookie |
 | `/__logout` | GET | — | 302 清 Cookie |
+| `/robots.txt` | GET | — | 禁止抓取 |
+
+错误统一返回 `{ success: false, error }`，状态码可能是 `400 / 401 / 403 / 404 / 405 / 429 / 502`；
+其中 `429` 表示 GitHub API 配额耗尽（附恢复时间提示），`405` 表示请求方法不支持。
 
 示例：
 
@@ -260,7 +265,7 @@ curl -s "https://你的域名/api/repo?name=microsoft/vscode" -H "X-Access-Key: 
 ```
 
 ```json
-{"success":true,"repo":"microsoft/vscode","branch":"main","url":"/proxy?url=https%3A%2F%2F..."}
+{"success":true,"repo":"microsoft/vscode","branch":"main","stars":165000,"size":524288000,"url":"/proxy?url=https%3A%2F%2F..."}
 ```
 
 `/proxy` 仅允许以下域名及其子域：
@@ -297,27 +302,34 @@ X-Access-Key: 你的密钥
 | 访问控制 | 全路径入口校验，签名 Cookie，不支持跳过 |
 | 密码比较 | 定长时间比较，避免逐字符时序泄露 |
 | 开放重定向 | `next` 参数只接受站内相对路径，`//`、反斜杠、绝对地址全部打回 |
-| XSS | 接口返回的文本一律通过 `textContent` 写入 DOM，不拼 `innerHTML` |
+| XSS | 接口返回的文本一律通过 DOM + `textContent` 写入，不拼 `innerHTML`、不写内联事件 |
 | 代理滥用 | 域名白名单，非 GitHub 域名直接 403 |
-| 下载完整性 | 强制 `identity` 编码，剥离 `Content-Encoding` / `Transfer-Encoding` / `Connection` |
-| 点击劫持 | 验证页 `X-Frame-Options: DENY` |
+| 下载完整性 | 强制 `identity` 编码，剥离 `Content-Encoding` 与失配的 `Content-Length` |
+| 请求方法 | `/api/*` 仅 GET，`/proxy` 仅 GET / HEAD，其余返回 `405` |
+| 机器可读 401 | `/api/*` 返回 JSON、`/proxy` 返回纯文本，不会把 HTML 验证页丢给下载器 |
+| 点击劫持 | 首页与验证页 `X-Frame-Options: DENY` + CSP `frame-ancestors 'none'` |
 | 缓存泄漏 | 首页与验证页 `Cache-Control: no-store` |
+| 响应头加固 | CSP（nonce 限制内联样式/脚本）、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer` |
+| 入参校验 | `owner` / `repo` / `ref` 白名单字符，避免拼接注入 API 路径 |
 
 ---
 
 ## 实现细节与优化点
 
-近期一轮优化的重点（代码内以 `[优化 N]` 标注）：
+本轮修订的重点（代码内以 `[修复 N]` 标注）：
 
-1. **上游禁止压缩**：请求带 `Accept-Encoding: identity`，避免「上游 gzip + 边缘再压缩」导致文件损坏。
-2. **剥离传输头**：响应删除 `Content-Encoding`、`Transfer-Encoding`、`Connection`。
-3. **中文文件名**：`Content-Disposition` 非 ASCII 走 RFC 5987，同时清理 `"`、`\`、换行。
-4. **HEAD 空 body**：入口统一处理，兼容下载器探测。
-5. **登录解析**：手写 `application/x-www-form-urlencoded` 解析，不依赖 `request.formData()`。
-6. **前端渲染**：结果区改为 DOM 构建，文件名/仓库名/错误信息全部 `textContent`。
-7. **防重复提交**：请求期间按钮置灰并显示「获取中…」，`busy` 标记挡住连点。
-8. **复制按钮**：事件绑定替代 `onclick="cp('...')"` 字符串拼接。
-9. **转义增强**：`escapeHtml` 补单引号。
+1. **标签精准解析**：旧代码用 `tail.indexOf('/tag/')` 判断，而 `tail` 实际是 `tag/v1.0.0`，永远匹配不到，导致所有 tag 链接都回落成 latest。现在按标签请求 `releases/tags/{tag}`；`releases/download/...` 直链直接转发，不消耗 API 配额。
+2. **下载完整性**：请求带 `Accept-Encoding: identity`；响应剥离 `Content-Encoding`，存在压缩头时同时丢掉失配的 `Content-Length`，避免边缘解压后文件损坏。
+3. **HEAD 透传**：按原始方法请求上游，下载器探测不再偷偷拉整个文件。
+4. **文件名**：优先取上游 `Content-Disposition`（含 `filename*`），否则回退 URL 末段；非 ASCII 走 RFC 5987，并清理引号、反斜杠与控制字符。
+5. **XSS**：结果区改为 DOM 构建，文件名、仓库名、错误信息全部 `textContent`；复制按钮用事件绑定，不再拼 `onclick` 字符串。
+6. **接口 401**：`/api/*` 与 `/proxy` 未验证时返回 JSON / 纯文本，前端据此提示「验证已过期」，下载器也不会收到一张 HTML。
+7. **入参校验**：`owner` / `repo` / `ref` 只接受合法字符；支持 `owner/repo`、完整链接、`.git` 后缀、`/tree/分支/子目录`。
+8. **方法限制**：API 仅 GET、代理仅 GET / HEAD，其余返回 `405`。
+9. **错误提示**：区分 404、Token 失效、配额耗尽（附恢复分钟数），不再直接吐 GitHub 原文。
+10. **界面重做**：响应式布局、深浅双主题、文件类型图标、附件筛选、复制全部链接、载入 / 空 / 错误状态；首页与验证页同时加上 CSP 等安全响应头。
+11. **元数据缓存**：未配置 `GITHUB_TOKEN` 时，公开 Release / 仓库信息在实例内缓存 60 秒，缓解 60 次/小时的配额限制。
+12. **登录解析**：手写 `application/x-www-form-urlencoded` 解析，不依赖 `request.formData()`；`escapeHtml` 补单引号。
 
 ---
 
@@ -339,9 +351,20 @@ curl -s -o /dev/null -w "%{http_code}\n" -H "Cookie: gh_acc_auth=..." https://�
 # 5. 断点续传 → 206
 curl -s -D - -o /dev/null -H "Cookie: gh_acc_auth=..." -H "Range: bytes=0-99" \
   "https://你的域名/proxy?url=<encodeURIComponent 后的地址>" | grep -i "206\|content-range"
+
+# 6. 标签解析 → 返回对应 tag（而不是 latest）
+curl -s -H "X-Access-Key: 密钥" \
+  "https://你的域名/api/release?url=https%3A%2F%2Fgithub.com%2Fowner%2Frepo%2Freleases%2Ftag%2Fv1.0.0" | grep -o '"tag":"[^"]*"'
+
+# 7. HEAD 探测 → 200 且无 body
+curl -s -I -H "X-Access-Key: 密钥" "https://你的域名/proxy?url=<encodeURIComponent 后的地址>" | head -6
+
+# 8. 错误方法 → 405
+curl -s -o /dev/null -w "%{http_code}\n" -X POST https://你的域名/api/repo
 ```
 
-浏览器侧：验证一次后刷新、切路径、点下载都不再弹验证页；点「退出」回到验证页。
+浏览器侧：验证一次后刷新、切路径、点下载都不再弹验证页；点「退出」回到验证页；
+右上角可切换深浅主题（存在 `localStorage`），附件超过 8 个时结果区会出现筛选框。
 
 ---
 
@@ -436,6 +459,16 @@ DNS 未生效或证书未签发完成，等几分钟；域名必须已托管在 
 <details>
 <summary><b>断点续传不生效？</b></summary>
 需要客户端发 <code>Range</code> 且上游返回 <code>206</code>。自测：<code>curl -H "Range: bytes=0-99" ...</code> 看是否 <code>206</code> + <code>Content-Range</code>。
+</details>
+
+<details>
+<summary><b>填了 tag 却总拿到最新版本？</b></summary>
+旧版代码判断标签的条件写错了（<code>tail.indexOf('/tag/')</code> 永远返回 -1），所有 tag 链接都会回落成 latest。更新到当前 <code>worker.js</code> 后按 <code>/releases/tags/{tag}</code> 精确获取；<code>releases/download/...</code> 直链则直接转发，连 API 都不查。
+</details>
+
+<details>
+<summary><b>提示「配额已用尽」怎么办？</b></summary>
+GitHub API 未认证时每小时只有 60 次，用尽后需等窗口重置（提示里会给出恢复分钟数），或配置 <code>GITHUB_TOKEN</code> 提升到 5000 次/小时。未配置 Token 时，同一仓库的 Release / 仓库信息会缓存 60 秒，重复点击不会重复消耗配额。
 </details>
 
 <details>
